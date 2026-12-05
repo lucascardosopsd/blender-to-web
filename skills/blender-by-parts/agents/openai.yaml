@@ -1,4 +1,4 @@
 interface:
   display_name: "Blender by Parts"
   short_description: "Build a detailed Blender model from a file of numbers with a team of agents"
-  default_prompt: "Use $blender-by-parts to build an original object in Blender. You are the lead and you do not model: start with a gallery of 8 concepts and wait for my pick."
+  default_prompt: "Use $blender-by-parts to build an original object in Blender. You are the lead and do not model. Use OpenRouter for concept images only if I approve, or use images I supply. Inspect the open Blender through MCP at live checkpoints; builders stay headless."

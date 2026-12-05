@@ -11,7 +11,7 @@
 | Fixed cinematic motion | Bake and export supported transforms, or render video | Playback or scrubbing; no claim of live physical response |
 | **A heavy, detailed model that must look like its film** | Measure, cut what cannot be seen, bake the materials, name the sections ([heavy-model.md](heavy-model.md)) | Deliberate lighting, view modes, teardown; film for what cannot be live (fire, haze, bounce light) |
 
-Routes exercised so far: instanced tiles with springs (a 1,792-piece sculpture in three draw calls, about 373 KB), guide-driven fibres (128 simulated guides bending 22,000 strands), and the heavy film model (a 3.0 million-triangle engine shipped at 1.66 million, 61 fps on a desktop GPU). A robot or face system still needs its own implementation and proof.
+Choose a browser representation that matches the asset: shared geometry for repeated parts, a rig for articulated parts, and a purpose-built solver only when soft motion is required. Each route needs its own implementation and proof.
 
 ## Build sequence
 
@@ -27,16 +27,16 @@ Routes exercised so far: instanced tiles with springs (a 1,792-piece sculpture i
 
 ## Tool choice
 
-Deterministic Blender Python is the source of truth. Background command-line runs give reproducible builds, exports and renders. A Blender MCP can inspect or operate an open scene; computer use can check an authored scene by eye. Neither is needed to run a script. Discover what is available rather than claiming a tool exists.
+Deterministic Blender Python is the source of truth. Background command-line runs give reproducible builds, exports and renders. The lead can inspect an open scene through MCP for Blender; builds remain headless. Discover available tools rather than claiming a capability that has not been checked.
 
-Scripts here pick whichever GPU backend the machine has (OptiX, CUDA, HIP, oneAPI, Metal) and fall back to the CPU. They were written and run on Blender 5.2.1 with an NVIDIA card. Node runs the glTF tools; Three.js and fonts should be bundled locally with their licence notices, no CDN at runtime.
+Scripts support Blender 3.6 LTS and 5.x and pick an available GPU backend or fall back to the CPU. Node runs the glTF tools; Three.js and fonts should be bundled locally with their licence notices, with no CDN at runtime.
 
 ## Lessons that hold across projects
 
 - An image warped by cursor position does not become a turning 3D head. Use geometry or a frame sequence on purpose, and describe the difference.
 - glTF moves supported scene data; it does not ship Blender hair dynamics, node graphs, drivers or all constraints.
 - Preserve repeated mesh sharing. The source object count is not the draw-call count you want.
-- Light can travel through instance metadata and shader emission without new geometry or video.
+- Shared geometry and instancing can reduce repeated browser work without changing the authored parts.
 - Click, drag and brushing are different gestures. Avoid accidental toggles after dragging.
 - The high-quality still and the real-time material differ; inspect the browser rather than trusting the Blender render.
 - A pinned object works better when text travels upward with native scroll instead of only crossfading.

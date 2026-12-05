@@ -1,89 +1,151 @@
-# Rendering the final frames on rented GPUs
+# Rendering final frames on RunPod
 
-A film is hundreds of frames and a lit frame at final quality can take over a minute. One machine does that overnight; eight rented ones do it in about an hour. This works because the scene is code: every box rebuilds the same scene from a few hundred kilobytes of Python and renders its share.
+Rendering on rented GPUs is optional. Time the job and show the owner the estimate before creating any pods. The
+owner must say yes to that estimate before `runpod.py create --yes` is used.
 
-The rule in one line: **time one frame first, zip code not models, verify each box's frames, then stop that box.**
+**API note:** `runpod.py` uses RunPod REST API v2 at `https://api.runpod.io/v2` by default. Set `RUNPOD_BASE_URL` to
+override the base URL. REST API v1 was retired on November 15, 2026. See the [v1-to-v2 migration guide](https://docs.runpod.io/api-reference-v2/migrate-from-v1)
+and [release notes](https://docs.runpod.io/release-notes).
 
-## 1. Time one frame, then do the sum
+## 1. Set up RunPod and choose a GPU
 
-```
+Create a RunPod account and save your SSH public key in the account's SSH settings. This is needed for SSH access,
+especially for organization Pods. The script also sends `PUBLIC_KEY` from `~/.ssh/id_ed25519.pub` or
+`~/.ssh/id_rsa.pub` when one is present.
+
+Create an API key and set it in your shell as `RUNPOD_API_KEY`. The key is read from the environment only. Do not
+put it in a project file or a command line. Give it the `catalog:read`, `pods:read`, and `pods:write` scopes.
+
+Run `python farm/runpod.py gpus` to read the [v2 GPU catalog](https://docs.runpod.io/api-reference-v2/catalog/list-gpu-types).
+It prints the exact GPU ID and secure and community hourly prices. Use the price for the selected cloud as `--rate`;
+use one GPU per pod.
+
+## 2. Time one frame and estimate the cost
+
+Time one frame at the final quality. Pick an expensive frame. If frames differ a lot, time one of each kind and use
+`--mix`.
+
+```sh
 python tools/bl.py --log logs/time_final.log -- --mode shot --frames 200 --quality final --out renders/time
-python farm/estimate.py --mix 120:25,408:75 --boxes 8 --rate 98
+python farm/estimate.py --mix 120:25,408:75 --boxes 8 --rate 0.69
 ```
 
-Time the **expensive** kind of frame (the one with the effects on), not the first frame. If frames differ a lot, time one of each kind and use `--mix count:seconds,...`. `estimate.py` prints the wall-clock time and the cost with a 25% margin. Show the owner that number and get a yes before renting. Every rental, every time: an old go-ahead is not a go-ahead for this bill.
+`--rate` is USD per box per hour. The estimate includes a 25% margin. Show the number to the owner and wait for a
+yes before creating any pods.
 
-Our numbers, for scale (1080p, one RTX PRO 6000 card per box at 98 credits an hour, late 2026):
+## 3. Pack the code
 
-| Job | Frames | Seconds a frame | Boxes | Time | Cost |
-|---|---|---|---|---|---|
-| Jet film, 176 samples | 528 | lit about 75, cold about 25 | 8 | 66 min | 869 credits |
-| Engine film re-render, 256 samples | 333 lit | 88 to 128 | 8 | 72 min | 952 credits |
-| Draft round | 106 | about 10 | 2 | 9 min | about 20 credits |
-
-A rented RTX PRO 6000 rendered at the same speed as a desktop RTX 5090 and gave the same picture (mean difference 0.2 levels of 255), so local and rented frames can be mixed in one shot.
-
-## 2. Pack the code
-
-```
+```sh
 python farm/pack.py final --frames 1-528 --workers 8 --quality final
 ```
 
-`farm/pkg_final.zip` holds `kit.py`, `build.py`, `parts.json`, `shot.json`, `parts/*.py`, `box_run.sh` and the job file. Ours was about 360 KB. A saved `.blend` of the same scene is hundreds of megabytes, has to be uploaded once per box, and may not open in the box's Blender patch version. `pack.py` refuses `.blend` files and anything over 5 MB for that reason.
+The zip holds the Python that builds the scene, the job file, and `box_run.sh`. It does not need the built model.
+`pack.py` refuses `.blend` files and files over 5 MB unless `--allow-large` is used.
 
-This only works if **every frame depends on the frame number alone**: no simulations, no caches, no image textures, nothing random without a fixed seed. That is rule 11 in `RULES.md`, and this is why it is there.
+Each frame must depend on its frame number alone. Do not rely on simulations, caches, image files, or unseeded random
+values. Frames are dealt round-robin, so each box receives a mix of fast and slow frames. Keep each share small
+enough to rerender if a box dies.
 
-Frames are dealt round-robin (box 1 gets 1, 9, 17, ...) so each box gets cheap and expensive frames alike and they all finish together.
+The job file records the Blender version, quality, and each worker's frames. `box_run.sh` downloads the matching
+official Linux Blender build the first time it runs. The first frame on a box takes longer because Blender builds
+the scene and compiles GPU kernels.
 
-## 3. Rent, start, wait
+## 4. Create and start pods
 
-The steps are the same on any provider. What we measured on Higgsfield's GPU rentals through its MCP:
+Review the plan and hourly total first. `--rate` is the per-box hourly price shown by `runpod.py gpus` for the
+selected GPU and cloud.
 
-- **Rent single-card boxes.** Four-card and eight-card boxes sat on "starting" and never came up; single-card boxes start in 10 to 90 seconds. The plan allowed 8 live rentals, so 8 cards was the real ceiling.
-- **Pick the Blender image** (`kind: blender_studio`: Blender 5.2, 8 cores, OptiX works). It has no `zip`, `unzip` or `ffmpeg`, and no `/workspace`: use `/tmp`, Python's `zipfile`, and `curl`. That is all `box_run.sh` uses.
-- **Getting files in and out.** Ask the provider for upload links in **one batch** (one for the package, one per box for its frames) and save them in `farm/urls_<job>.json` before packing, so the per-box links ride inside the package's job file. Upload links were single-use and a link in a tool result costs thousands of characters of context each, so do not ask twice and do not retype them (`farm/links_from_session.py` pulls them out of the session's own transcript). Only `.zip` uploads were accepted.
-- **Start each box** with the three lines at the top of `box_run.sh`: download and unpack the package, then `nohup timeout 9000 bash box_run.sh N > box.log 2>&1 &`. Remote commands that ran longer than about 45 seconds timed out on the client side, so long work must be started in the background.
-- **Wait on the `DONE` file**, not on process names. `pgrep -f blender` or `pkill -f` with a pattern that appears in your own command line matches the shell running it.
-- **A persistent volume, if the provider has one**, is a second way home: boxes copy frames to it, stop, and one fresh box zips the folder and uploads once. On ours the volume synced when a box stopped, so boxes could not see each other's files while live.
-- **A box can die mid-run** (one of eight did, 11 minutes in, frames lost, still billed). Keep each box's share small enough to redo and re-deal a dead box's frames to the others with `pack.py <job>b --frames-file farm/missing_<job>.txt`.
-- The first frame on a box is slow (scene build about 47 s, then about 89 s while the GPU kernels compile). `estimate.py --startup` covers it.
-
-## 4. Fetch, verify, stop
-
+```sh
+python farm/runpod.py create --job final --count 8 --gpu-type "NVIDIA GeForce RTX 4090" --cloud SECURE --disk 50 --rate 0.69
 ```
+
+This prints a plan and creates nothing. After the owner approves the estimate, run the same command with `--yes`:
+
+```sh
+python farm/runpod.py create --job final --count 8 --gpu-type "NVIDIA GeForce RTX 4090" --cloud SECURE --disk 50 --rate 0.69 --yes
+python farm/runpod.py list --job final
+python farm/runpod.py ssh-info --job final
+```
+
+`ssh-info` reads the v2 `ssh.direct` public host and mapped port, or the proxy endpoint when direct SSH is not ready.
+It writes pod IDs and connection fields (`host`, `port`, `user`) to `farm/pods_final.json` for `fetch.py`. If a pod
+is still starting, run it again after the port mapping is ready.
+
+Copy the package to each pod. Replace `PORT`, `IP`, and `BOX` with the values from `ssh-info`:
+
+```sh
+ssh -i ~/.ssh/id_ed25519 -p PORT root@IP 'mkdir -p /workspace/job'
+scp -i ~/.ssh/id_ed25519 -P PORT farm/pkg_final.zip root@IP:/workspace/job/pkg_final.zip
+ssh -i ~/.ssh/id_ed25519 -p PORT root@IP 'cd /workspace/job && python3 -c "import zipfile; zipfile.ZipFile(\"pkg_final.zip\").extractall(\".\")"'
+ssh -i ~/.ssh/id_ed25519 -p PORT root@IP 'cd /workspace/job && nohup bash box_run.sh BOX > box.log 2>&1 < /dev/null &'
+```
+
+The render runs in the background. Wait for `/workspace/job/DONE`, not a process name. A box can die while it is
+working. Its missing frames can be repacked from `farm/missing_final.txt` after fetch.
+
+If `scp` is unavailable, use `runpodctl send <file>` on the sending machine, then `runpodctl receive <code>` on the
+other machine. Reverse the direction to bring a frames zip home.
+
+## 5. Fetch, verify, and stop
+
+```sh
 python farm/fetch.py final renders/final --size 1920x1080
 ```
 
-For each box it downloads the zip, unpacks it, opens every frame that box owed and checks its size:
+Fetch copies `frames_<box>.zip` over `scp`, checks every owed PNG and its dimensions, then records safe boxes in
+`farm/safe_final.json`.
 
-```
+```text
 box 3: 66 of 66 frames verified, 412 MB -> SAFE TO STOP box 3
-box 5: 41 of 66 frames verified; missing or bad 25 -> do NOT stop; re-render 201,209,...
+box 5: 41 of 66 frames verified; missing or bad 25 -> do NOT stop
 ```
 
-Stop a box **only after** its line says SAFE TO STOP, because a stopped box's disk is gone. Then stop it **at once**, because it bills by the minute whether or not it is rendering. After the last one, list the account's rentals and confirm none is running. Write what each box cost in the log.
+Stop a box as soon as fetch says `SAFE TO STOP`. The render zip is already local, and a running pod continues to bill.
+Use the pod ID from `farm/pods_final.json` for a safe box:
 
-## 5. Before the boxes: try the whole loop on your own machine
-
-`box_run.sh` reads `WORK`, `BLENDER` and `PY` from the environment, so the loop can be proved locally for nothing:
-
+```sh
+python farm/runpod.py stop <pod-id>
 ```
-python farm/pack.py dry --frames 1-8 --workers 2 --quality draft
-mkdir -p farm/box_dry && python -c "import zipfile;zipfile.ZipFile('farm/pkg_dry.zip').extractall('farm/box_dry')"
+
+Do not stop a box that still owes frames. Repack those frames and render them first. When all boxes are safe, you can
+stop any remaining job pods with `python farm/runpod.py stop --job final`. List them afterward and confirm none is
+running:
+
+```sh
+python farm/runpod.py list --job final
+```
+
+After confirming the files are safe locally, terminate the job to delete the pods and their disks:
+
+```sh
+python farm/runpod.py terminate --job final
+```
+
+`terminate --job` refuses unless fetch marked every pod safe. `--force` skips that check and can discard data.
+
+## 6. Try the whole loop locally first
+
+Create a throwaway project with one simple part and a minimal shot, then run:
+
+```sh
+python farm/pack.py dry --frames 1-4 --workers 2 --quality draft
+mkdir -p farm/box_dry
+python -c "import zipfile; zipfile.ZipFile('farm/pkg_dry.zip').extractall('farm/box_dry')"
 cd farm/box_dry
-WORK="$PWD" BLENDER="<path to blender>" PY=python bash box_run.sh 1
-WORK="$PWD" BLENDER="<path to blender>" PY=python bash box_run.sh 2
+WORK="$PWD" BLENDER="<path to Blender>" PY=python bash box_run.sh 1
+WORK="$PWD" BLENDER="<path to Blender>" PY=python bash box_run.sh 2
 cd ../..
+python farm/fetch.py dry renders/dry --local-dir farm/box_dry
 ```
 
-Run every worker you packed: here two. (`box_run.sh` does not read `blender_path.txt`; on a rented box Blender is on PATH, locally pass `BLENDER`.) Then write `farm/urls_dry.json` pointing at the local zips:
+Set `BLENDER` to a local executable. That skips the Linux download. Fetch should verify all four frames and mark both
+boxes safe. The same flow can run on the pods after the local dry run passes.
 
-```json
-{"out": {"1": {"get": "<full path>/farm/box_dry/out_1.zip"}, "2": {"get": "<full path>/farm/box_dry/out_2.zip"}}}
-```
+## Lessons that apply to every render farm
 
-and run `python farm/fetch.py dry renders/dry`. It should end with every box SAFE TO STOP and exit 0. A box you did not run, or did not list, shows as "do NOT stop" and fetch exits 1: that is the check working. If the dry run fails, the rented run would have failed too, at a price.
-
-## What the builders cannot use the boxes for
-
-Builders' preview renders all wait in one queue for the one local GPU, and that queue was our bottleneck with five builders. Rented boxes could not take previews (access was through the provider's tool only, with single-use links). The cure is in the briefs: fewer, larger previews per builder, and staggered shot renders. Several builders rendering at once without the queue made frames 20 to 80 times slower.
+- Time one frame at the quality you will use.
+- Zip code, not models.
+- Make every frame depend on its frame number alone.
+- Deal frames round-robin so each box gets a similar mix of work.
+- Keep a dead box's share small enough to rerender.
+- The first frame is slower because the scene builds and GPU kernels compile.

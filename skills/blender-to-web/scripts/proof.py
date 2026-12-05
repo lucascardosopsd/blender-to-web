@@ -21,6 +21,66 @@ import sys
 import bpy
 from mathutils import Matrix, Vector
 
+
+# Blender API compatibility. This script runs on its own, outside the by-parts kit.
+def bl_version():
+    return tuple(bpy.app.version)
+
+
+def bsdf_input(bsdf, *names):
+    if bsdf is None:
+        return None
+    for name in names:
+        if name in bsdf.inputs:
+            return bsdf.inputs[name]
+    return None
+
+
+def _enum_ids(owner, prop_name):
+    try:
+        return {item.identifier for item in owner.bl_rna.properties[prop_name].enum_items}
+    except (AttributeError, KeyError, TypeError):
+        return set()
+
+
+def _enum_accepts(owner, prop_name, value):
+    try:
+        old = getattr(owner, prop_name)
+        setattr(owner, prop_name, value)
+        accepted = getattr(owner, prop_name) == value
+    except (AttributeError, TypeError, ValueError):
+        accepted = False
+    else:
+        try:
+            setattr(owner, prop_name, old)
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return accepted
+
+
+def pick_engine(scene, preferred="CYCLES"):
+    enum_ids = _enum_ids(scene.render, "engine")
+    candidates = [preferred] if preferred != "auto" else list(enum_ids) + ["CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"]
+    for name in candidates:
+        if name in enum_ids or _enum_accepts(scene.render, "engine", name):
+            scene.render.engine = name
+            return name
+    return None
+
+
+def pick_view_transform(scene, preferred="auto"):
+    settings = scene.view_settings
+    enum_ids = _enum_ids(settings, "view_transform")
+    preferred = str(preferred or "auto")
+    choices = [preferred] if preferred.lower() != "auto" else []
+    choices += [name for name in ("AgX", "Filmic", "Standard") if name not in choices]
+    for name in choices:
+        if name in enum_ids or _enum_accepts(settings, "view_transform", name):
+            settings.view_transform = name
+            return name
+    return settings.view_transform
+
+
 args = sys.argv[sys.argv.index("--") + 1:]
 MODE = args[0]
 scene = bpy.context.scene
@@ -37,12 +97,19 @@ def import_glb(path):
 
 
 def gpu():
-    scene.render.engine = "CYCLES"
+    if pick_engine(scene, "CYCLES") != "CYCLES":
+        raise RuntimeError("Cycles is not available in this Blender installation; comparison renders need Cycles")
     scene.cycles.device = "CPU"
     try:
-        cp = bpy.context.preferences.addons["cycles"].preferences
+        addon = bpy.context.preferences.addons.get("cycles")
+        if addon is None:
+            raise RuntimeError("Cycles preferences are not available")
+        cp = addon.preferences
+        device_enums = _enum_ids(cp, "compute_device_type")
         for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
             try:
+                if kind not in device_enums and not _enum_accepts(cp, "compute_device_type", kind):
+                    continue
                 cp.compute_device_type = kind
                 cp.get_devices()
                 if any(d.type == kind for d in cp.devices):
@@ -106,7 +173,8 @@ elif MODE == "compare":
     scene.render.image_settings.file_format = "PNG"
     scene.render.film_transparent = False
     scene.render.use_motion_blur = False
-    for attr, val in (("view_transform", "AgX"), ("look", "None"), ("exposure", 0.0)):
+    pick_view_transform(scene, "auto")
+    for attr, val in (("look", "None"), ("exposure", 0.0)):
         try:
             setattr(scene.view_settings, attr, val)
         except Exception:
@@ -151,8 +219,9 @@ elif MODE == "compare":
                 o.matrix_world = ORIGIN @ o.matrix_world
             for slot in (o.material_slots if o.type == "MESH" else []):       # glowing materials off: the page drives them,
                 b = next((n for n in slot.material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if slot.material and slot.material.node_tree else None
-                if b is not None and "Emission Strength" in b.inputs:           # and the comparison is of the cold surface
-                    b.inputs["Emission Strength"].default_value = 0.0
+                strength = bsdf_input(b, "Emission Strength")
+                if strength is not None:                                         # and the comparison is of the cold surface
+                    strength.default_value = 0.0
         shoot(tag)
         for o in new:
             o.hide_render = True

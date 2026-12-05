@@ -9,11 +9,12 @@ them gets many times slower. This waits its turn (a lock folder in the project),
 with everything after "--", writes Blender's whole output to the log, and prints only the lines that matter.
 
 Blender is found from, in order: --blender, the BLENDER environment variable, a `blender_path.txt` file in the
-project folder (one line: the full path), `blender` on PATH, then the usual install folders (the newest version
-found there). The first line it prints says which Blender it is using: check it once. If the machine has more than
-one Blender, write the one you want in blender_path.txt so every agent uses the same one.
+project folder (one line: the full path), `blender` on PATH, then the usual install folders. If no path is pinned,
+the newest version found is used and the other installs are listed. The first line reports Blender's real version.
+Write the one you want in blender_path.txt so every agent uses the same one.
 """
 import argparse
+import functools
 import glob
 import os
 import re
@@ -28,29 +29,54 @@ LOCK = os.path.join(ROOT, ".render.lock")
 BEAT = 15          # the running job touches the lock this often (seconds)
 STALE = 120        # a lock nobody has touched for this long belongs to a job that died
 SHOW = re.compile(r"^\[(report|build|preview|render|turntable|part|overlap|attach|float|check|envelope|farm|web)[^\]]*\]|^===|Error|Traceback|WARNING")
+FOUND_ALTERNATIVES = []
+
+
+@functools.lru_cache(maxsize=None)
+def blender_version(path):
+    """Read the version from Blender itself, once per executable during this run."""
+    try:
+        result = subprocess.run([path, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        output = result.stdout + result.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return (0, 0, 0), f"unknown ({exc})"
+    match = re.search(r"\bBlender\s+(\d+)\.(\d+)(?:\.(\d+))?", output)
+    if not match:
+        return (0, 0, 0), "unknown"
+    version = tuple(int(x or 0) for x in match.groups())
+    return version, ".".join(str(x) for x in version)
 
 
 def find_blender(explicit=None):
+    global FOUND_ALTERNATIVES
     cands = [explicit, os.environ.get("BLENDER")]
     note = os.path.join(ROOT, "blender_path.txt")
     if os.path.exists(note):
         cands.append(open(note, encoding="utf-8").read().strip().strip('"'))
-    cands.append(shutil.which("blender"))
+    for c in cands:
+        if c and os.path.exists(c):
+            FOUND_ALTERNATIVES = []
+            return c
+
     found = []
+    path_blender = shutil.which("blender")
+    if path_blender:
+        found.append(path_blender)
     for pat in (r"C:\Program Files\Blender Foundation\*\blender.exe",
                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Blender Foundation", "*", "blender.exe"),
                 "/Applications/Blender*.app/Contents/MacOS/Blender", "/usr/bin/blender", "/snap/bin/blender",
                 os.path.expanduser("~/blender*/blender")):
         found += glob.glob(pat)
-
-    def version(path):          # "...Blender 5.0..." or "...blender-5.2.1-windows-x64...": newest first
-        m = re.findall(r"(\d+)\.(\d+)(?:\.(\d+))?", path)
-        return tuple(int(x or 0) for x in m[-1]) if m else (0, 0, 0)
-    cands += sorted(found, key=version, reverse=True)
-    for c in cands:
-        if c and os.path.exists(c):
-            return c
-    sys.exit("Blender not found. Set BLENDER to the full path of the blender executable, or write it in blender_path.txt.")
+    unique = {}
+    for path in found:
+        if path and os.path.exists(path):
+            unique.setdefault(os.path.normcase(os.path.abspath(path)), path)
+    found = list(unique.values())
+    found.sort(key=lambda path: blender_version(path)[0], reverse=True)
+    if found:
+        FOUND_ALTERNATIVES = found[1:]
+        return found[0]
+    sys.exit("Blender not found. Set blender_path.txt or BLENDER, or pass --blender with the full path to Blender.")
 
 
 def take_lock():
@@ -83,7 +109,13 @@ def main():
     a = ap.parse_args(mine)
 
     blender = find_blender(a.blender)
-    print(f"[bl] blender: {blender}", flush=True)
+    version, version_text = blender_version(blender)
+    print(f"[bl] Blender {version_text} | {blender}", flush=True)
+    if FOUND_ALTERNATIVES:
+        others = ", ".join(f"Blender {blender_version(path)[1]} at {path}" for path in FOUND_ALTERNATIVES)
+        print(f"[bl] found other installs: {others}; pin the one you want in blender_path.txt", flush=True)
+    if version < (3, 6, 0):
+        print(f"[bl] WARNING: Blender {version_text} is older than 3.6 LTS; this workflow targets Blender 3.6 and newer.", flush=True)
     log = a.log if os.path.isabs(a.log) else os.path.join(ROOT, a.log)
     os.makedirs(os.path.dirname(log) or ".", exist_ok=True)
     cmd = [blender, "-b"] + ([a.blend] if a.blend else []) + ["--factory-startup", "--python-exit-code", "1", "-P", a.script]

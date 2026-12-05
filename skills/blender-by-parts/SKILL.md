@@ -1,6 +1,6 @@
 ---
 name: blender-by-parts
-description: Build a detailed 3D object in headless Blender from a file of numbers, with a team of agents - a lead that never models, one builder per section each owning one Python file, fresh inspectors who check the numbers, and fresh blind judges who compare the result with a reference. Covers the concept gallery, flat views, the parts file, the look pass, the build, the assembly check, blind judging and rendering final frames on rented GPUs. Use when someone wants Claude to model something substantial in Blender (a machine, a product, a vehicle, a prop), wants a film or turntable of it, or says "build this in Blender", "model this with agents", or names this skill. Not for a quick single object (just script it) and not for taking a finished model to a web page (that is blender-to-web).
+description: Build a detailed 3D object in headless Blender from a file of numbers, with a team of agents - a lead that never models, one builder per section each owning one Python file, fresh inspectors who check the numbers, and fresh blind judges who compare the result with a reference. Covers design images, flat views, the parts file, the look pass, the build, the assembly check, blind judging and optional local or RunPod final renders. Use for a substantial Blender object, film or turntable. Not for a quick single object or for taking a finished model to a web page (that is blender-to-web).
 ---
 
 # Blender by parts
@@ -17,20 +17,21 @@ You are the lead when you run this skill.
 
 ## What you need
 
-- Blender 5.x (written and tested on 5.2.1), run with no window. Python 3 with Pillow. ffmpeg if the reference is a video.
-- An image generator for the gallery and flat views (any; skip the gallery if the owner already has a design drawn).
+- Blender 3.6 LTS or 5.x, run headless for builds. Blender 3.6 is tested. Python 3.10 or newer; Pillow is optional for image sheets. ffmpeg if the reference is a video.
+- MCP for Blender addon, connected to the owner's open Blender on `localhost:9876`. The lead uses MCP for live inspection; builders stay headless through `tools/bl.py`.
+- Optional image generation through OpenRouter with `OPENROUTER_API_KEY` and `tools/gen_image.py`. The owner can provide images instead or continue from a written brief.
 - Subagents: one per section builder, and fresh ones for every inspection. Put the lead on the strongest model you have; builders and judges can run a tier below at high effort (ours: the lead on the top model, builders and judges one tier down).
 - Blender know-how for the installed version, if you have a skill pack for it: point builders at it. This skill is the method, not a Blender manual.
-- Optional: rented GPUs for the final frames (`references/farm.md`).
+- Final renders are optional. Render locally or use RunPod after reviewing `references/farm.md` and getting the owner's approval.
 
 ## Ask the owner first
 
-What is the object, and what is it for (a still, a turntable, a film of how many seconds, a web model)? Is there a reference for the **level of finish**: an image or clip of the quality they want? It is used for finish and mood only, its design is never copied, and if it is someone else's work it never leaves this machine. What may be spent on images and on rented GPUs? Then show them the checkpoints you will stop at (the list in `prompts/lead.md`).
+What is the object, and what is it for (a still, a turntable, a film of how many seconds, a web model)? Is there a reference for the **level of finish**: an image or clip of the quality they want? It is used for finish and mood only, its design is never copied, and if it is someone else's work it never leaves this machine. Ask whether OpenRouter image generation or rented rendering is allowed and set a dollar limit, or use owner-supplied images and local renders. Then show the checkpoints in `prompts/lead.md`.
 
 ## The project folder
 
 ```
-python <skill>/scripts/new_project.py <project folder>            # add --example to try the toy beacon first
+python <skill>/scripts/new_project.py <project folder> [--blender PATH]
 ```
 
 | Path | What |
@@ -41,25 +42,31 @@ python <skill>/scripts/new_project.py <project folder>            # add --exampl
 | `tools/bl.py` | runs Blender, one render at a time (a lock), log to a file |
 | `tools/envelope_check.py`, `tools/assembly_check.py` | the checks by numbers, before and after the build |
 | `tools/blind_sheet.py` | the blind A/B sheets |
-| `farm/` | pack, box script, fetch and verify, cost estimate |
+| `tools/live_load.py` | load project parts or a saved blend into a separate collection in the open Blender through MCP |
+| `tools/gen_image.py` | optional OpenRouter image generation |
+| `farm/` | local dry-run tools and optional RunPod render workflow |
 | `RULES.md`, `SCORE.md` | the builders' rules; how a pass is decided. Fill both in |
 | `concepts/ views/ refs/ briefs/ previews/ renders/ review/ logs/ out/` | what their names say |
 | `BUILD-LOG.md` | you keep it: every step, prompt, score and spend, with clock times from `date` |
 
-**Pin Blender first.** Write the full path of the Blender you mean to use in `blender_path.txt` in the project folder, so every agent uses the same one. `tools/bl.py` prints which Blender it is using on its first line; on a machine with two versions it otherwise takes the newest it finds.
+**Pin Blender first.** Pass `--blender PATH` when creating the project, or write the full path in `blender_path.txt`, so every builder uses the same one. `tools/bl.py` prints the Blender version it is using. The lead connects to the open Blender through the MCP addon for live inspection; builders never use that session to build.
 
 ## The steps
 
-### 1. Gallery
-Eight concept images of the same idea, same camera, light and level of detail, **one big idea changed per image**. No text, no logos. Save them as `concepts/c1.png` to `c8.png` with the prompts in `concepts/prompts.md`, and one sheet of all eight for the owner. Recommend the one that is **easiest to build from measurable parts** (beams, tubes, plates and rings measure well; flowing organic skin does not) and say why. The owner picks.
+### 1. Concept direction
+If images help, make eight concept images of the same idea, camera, light and level of detail, **one big idea changed per image**. Use OpenRouter through `tools/gen_image.py` only when the owner approves; otherwise use images they provide or continue from the brief. Save generated images as `concepts/c1.png` through `c8.png` and show a contact sheet. Recommend the direction that is **easiest to build from measurable parts** (beams, tubes, plates and rings measure well; flowing organic skin does not) and say why. The owner picks.
 
 > Make 8 photoreal concept images of [an original, fictional object] [in its setting]. Keep the camera, light and level of detail the same in all eight. Change one big idea per image. No text, no logos. Then tell me which one is easiest to build from measurable parts, and why.
 
+**Live Blender via MCP:** confirm `get_addon_status` before the first scene checkpoint. This step is judged from the concept images or supplied references.
+
 ### 2. Flat views
-Front, side, top and rear of the pick, plus close-ups of the busiest areas, generated from the picked concept image: ask for orthographic, flat-on views with no perspective, the whole object in frame, a plain background, all at the same scale. Save them as `views/hero.png` (the pick), `front.png`, `side.png`, `top.png`, `rear.png` and named close-ups. They are for design and level of detail. They will not agree with each other exactly; that is expected and is why step 3 exists.
+Use owner-supplied drawings or generate front, side, top and rear views plus close-ups of busy areas. Ask for orthographic, flat-on views with no perspective, the whole object in frame, a plain background and the same scale. Save them under `views/`. They guide design and detail; they will not agree exactly, which is why step 3 exists. The owner reviews the views and the parts-file summary before builders start.
+
+**Live Blender via MCP:** at this checkpoint call `get_addon_status`, `get_scene_info` and `look`. When a project build exists, use `tools/live_load.py` first.
 
 ### 3. The parts file
-Write `parts.json`: overall size, stations along the main axis, one entry per section with an **envelope** it must stay inside, its items with positions, sizes, counts and angles, what it attaches to, and an **interfaces** block giving the numbers where sections meet and who builds what. Format, a worked example and how to turn pictures into numbers: `references/parts-file.md`. Then `python tools/envelope_check.py`.
+Write `parts.json`: overall size, stations along the main axis, one entry per section with an **envelope** it must stay inside, its items with positions, sizes, counts and angles, what it attaches to, and an **interfaces** block giving the numbers where sections meet and who builds what. Format and how to turn pictures into numbers: `references/parts-file.md`. Then run `python tools/envelope_check.py`.
 
 ### 4. The parts inspector (before any building)
 Start one fresh agent with `prompts/parts-inspector.md`. It checks the file by arithmetic: fit, clashes, contact, whether each shape can exist, moving parts at their extremes. Copy the file to `review/parts-v1.json` first, then fix it with the inspector's numbers and add a `"version"` line saying what changed. If the fixes were large, a second fresh inspector checks the new file. **Do not start a builder on an unchecked file.**
@@ -75,8 +82,12 @@ python tools/bl.py --log logs/look1.log -- --mode shot --parts 05,80,90 --frames
 ```
 (05 is the stand-in, 80 the set if there is one, 90 the shot. A prefix that matches no file is skipped.)
 
+**Live Blender via MCP:** load the stand-in or saved scene with `tools/live_load.py`, then call `get_scene_info` and `look` before asking the owner to judge the mood.
+
 ### 7. Build: one builder per section, all at once
 Write one brief per section (`prompts/builder.md`: must-haves with numbers, what to keep clear of, what to report) and start every section builder in the same message, each a fresh agent with the fixed builder prompt. Each owns exactly one file, previews through `tools/bl.py` (close-ups with `--focus x,y,z --zoom N`), looks at every preview, gets three fix rounds, and reports facts. While they work, look at previews as they land and send the owner the first real ones.
+
+**Live Blender via MCP:** use `tools/live_load.py` to load the current parts into a separate collection, then call `get_scene_info` and `look` before showing the owner the first real previews.
 
 ### 8. Assembly check by numbers
 ```
@@ -89,27 +100,34 @@ Render draft frames of the whole shot, make the sheets, start two fresh judges w
 ```
 python tools/blind_sheet.py --ours renders/round1 --theirs refs/reference.mp4 --name round1 --times 2,5,8 --strip 4.0:5.5:2 --whole 4
 ```
-A fail gives you each judge's three most damaging things: those are the next briefs, to the builders who own those files, then a new round with new judges. **With no reference**, run `blind_sheet.py` without `--theirs` (sheets of your frames alone, no A or B). The judges are still fresh and still get only those files; drop the "which is the professional's" lines from the prompt, keep the overall score, the three weakest things, the criteria, the second-by-second read and the mistakes, and make the pass rule a score floor you wrote in `SCORE.md` before round 1 (for example: both judges 7 or more overall and no criterion under 6). If scores stall for two rounds, change the approach, not the bar.
+A fail gives you each judge's three most damaging things: those are the next briefs, to the builders who own those files, then a new round with new judges. **With no reference**, run `blind_sheet.py` without `--theirs` (sheets of your frames alone, no A or B). The judges are still fresh and still get only those files; drop the "which is the professional's" lines from the prompt, keep the overall score, the three weakest things, the criteria, the second-by-second read and the mistakes, and make the pass rule a score floor you wrote in `SCORE.md` before round 1 (such as both judges scoring 7 or more overall and no criterion under 6). If scores stall for two rounds, change the approach, not the bar.
+
+**Live Blender via MCP:** after each round, load the current built model with `tools/live_load.py` and inspect it with `get_scene_info` and `look` before showing the owner the sheets.
 
 ### 10. Final frames
-Time one frame at final quality. Work out the cost (`farm/estimate.py`). Show the owner and get a yes. Then either render locally (`--frames 1-N --quality final --skip-done`) or on rented GPUs: pack the code, rent single-card boxes, deal the frames, **verify each box's frames, then stop that box at once**. All of it, with measured numbers and a free local dry run: `references/farm.md`. After the final render, run Check A and the blind check once more on the result.
+Time one frame at final quality and run `farm/estimate.py`. Show the owner the estimate before spending. Render locally (`--frames 1-N --quality final --skip-done`) or, optionally, use RunPod after approval: pack the code, render the assigned frames, verify each box's frames, then stop that box. Details and the local dry run are in `references/farm.md`. After the final render, run Check A and the blind check once more on the result.
+
+**Live Blender via MCP:** load `out/model.blend` with `tools/live_load.py`, call `get_scene_info` and `look`, and show the owner the render estimate before any rented render.
 
 ### 11. Hand over
 Write the owner a short note: what passed and what did not, with the numbers; the flaws you know about; what only they can judge (how it plays, how it sounds); what was spent; what you would do next. A pass means "ready to show you". Their eyes are the last word.
+
+**Live Blender via MCP:** leave the final scene available for the owner to inspect with `get_scene_info` and `look`.
 
 ## Rules that hold throughout
 
 - Builders write one file. You do not fix their files; you send the number back.
 - Every agent that checks or judges is fresh, and is never told what an earlier one said.
 - Nothing is spent without the owner's yes for that spend. Nothing is published, posted or pushed.
-- The reference sets the level of finish. The design is your own. If the reference is someone else's work it stays on this machine and out of every package and output; credit them when you show the result.
+- The reference sets the level of finish. The design is your own. If the reference is someone else's work it stays on this machine and out of every package and output; name the artist when you show the result.
 - Every frame is a function of the frame number, so any frame renders on any machine.
 - Log as you go. Report failures as plainly as passes.
 
 ## Where to read more
 
-- `references/parts-file.md`: the file format, a section, interfaces, what the inspector's fixes look like
-- `references/farm.md`: rented GPUs, step by step, with our measured times and costs
-- `references/lessons.md`: what went right and wrong across three runs
+- `references/parts-file.md`: the file format, interfaces, and arithmetic checks
+- `references/mcp.md`: connecting and inspecting a live Blender scene
+- `references/images.md`: optional OpenRouter generation or owner-supplied images
+- `references/farm.md`: optional RunPod rendering and local dry run
+- `references/lessons.md`: lessons from earlier build runs
 - `prompts/`: the lead, a builder and a section brief, the parts inspector, the blind judge and the build inspector
-- `example/`: a toy beacon (three sections and a shot) that every tool here was run on

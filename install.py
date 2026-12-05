@@ -2,13 +2,12 @@
 
   python install.py                      both skills into ~/.claude/skills   (Claude Code)
   python install.py --codex              both skills into ~/.codex/skills    (Codex; honours CODEX_HOME)
-  python install.py --skills-dir PATH    both skills into PATH               (a project's .claude/skills, for example)
+  python install.py --skills-dir PATH    both skills into a project's .claude/skills folder
   python install.py --only blender-to-web
   python install.py --update             replace skills that are already there (the old copy is kept beside it)
 
 It copies skills/blender-by-parts and skills/blender-to-web. It never deletes anything: with --update an existing
-skill folder is renamed to <name>.old-<date> first. The runnable infinity example (examples/) stays in the
-repository; it is not part of either skill.
+skill folder is renamed to <name>.old-<date> first. Other repository files are left in place.
 
 After installing blender-to-web, run `npm install` once in its scripts folder (this script tells you where).
 """

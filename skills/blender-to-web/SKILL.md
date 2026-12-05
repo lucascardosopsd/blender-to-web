@@ -9,8 +9,14 @@ Turn a Blender model into a working browser experience. This skill is the handof
 
 Two routes share one checklist:
 
-- **A light, purpose-built asset** (a sculpture of repeated tiles, a small product): model it for the browser from the start. The checklist below is enough. A complete worked example (1,792 instanced tiles with springs, a light pulse and a scroll story) is described in [references/infinity.md](references/infinity.md) and runs from the repository's `examples/infinity-hero/`; guide-driven fibres are in [references/fibers.md](references/fibers.md). Its adapter is specific to that sculpture: do not feed it an unrelated asset and expect a generic viewer.
+- **A light, purpose-built asset** (a repeated assembly or a small product): model it for the browser from the start. Choose geometry, interaction and budgets for that asset, then use the checklist below.
 - **A heavy, detailed model with procedural materials** (millions of triangles, Blender-only shaders, built for film): it does not export as it is. Follow the heavy-model path as well.
+
+## Requirements
+
+- Blender 3.6 LTS or 5.x. Blender 3.6 is tested.
+- Node.js 20 or newer and Python 3.10 or newer for the scripts.
+- The lead can inspect the open source scene through MCP for Blender. Builders run the export and verification scripts headless.
 
 ## Start with what the page is for, and what must respond
 
@@ -18,7 +24,7 @@ Settle the page's job before any technique: what is it announcing or selling, an
 
 Then decide what must respond to the visitor: whole-object rotation, separate moving parts, sections that pull apart, skeletal joints, soft deformation, or playback of a fixed animation. Read [the workflow](references/workflow.md) for the route. A GLB does not carry Blender's simulation engine, its node materials, its constraints or its ray-traced light into a website. State which behaviour is exported and which is implemented in the browser, and say plainly what is lost.
 
-Resolve the concept, visual reference, product story, target viewport and phone behaviour from the brief. A concept image can set composition, silhouette and materials before modelling; it is not proof that the 3D will match it.
+Resolve the concept, visual reference, product story, target viewport and phone behaviour from the brief. An owner-supplied or generated concept image can set composition, silhouette and materials before modelling; it is not proof that the 3D will match it.
 
 ## Write the contract first
 
@@ -95,5 +101,4 @@ Deliver source, export, poster, runnable page, verified states and limitations. 
 - [references/page-patterns.md](references/page-patterns.md): the hero, the dissolve, view modes, teardown, lighting, loading, fallbacks
 - [references/mistakes.md](references/mistakes.md): the 350K cut, the dim environment map, the dropped scroll sequence, and others
 - [references/prompts.md](references/prompts.md): briefs for the model builder and the page builder, and the earlier concept, asset and hero recipes
-- [references/infinity.md](references/infinity.md), [references/fibers.md](references/fibers.md): the light route's worked examples
 - `scripts/`: `measure_sections.py`, `build_web_glb.py`, `gltf_tools.mjs`, `proof.py`, `finish.py`

@@ -119,11 +119,9 @@ still on the hero. Hold 60 fps in every mode before and after twenty switches on
 why and what it costs, and give it a cheaper path.
 ```
 
-## Recipes for a light, purpose-built hero
+## Recipes for a light, purpose-built asset
 
-From the first project (the infinity sculpture). The saved image prompts and the sculpture brief for that project are in the repository under `examples/infinity-hero/outputs/` (`hero-concepts/prompts.md`, `landing-page-mockups/prompts.md`, `infinity-sculpture/contract.md`).
-
-These are distilled starting prompts, not verbatim prompts from that session.
+Use these as starting prompts and adapt them to the asset, page and owner-approved direction.
 
 ### Concept
 
@@ -139,4 +137,4 @@ Use $blender-to-web to turn [asset] into a live hero. Implement [specific intera
 
 ### Evolve this workflow
 
-Use $blender-to-web and the infinity example in its repository to create [new concept]. Reuse the export/runtime/verification method, while designing the new geometry and motion contract for this concept. First identify what can be reused and what must change. Preserve a working baseline; verify the new exported asset and the interactive result. Do not imply Blender constraints or physics transfer unless demonstrated.
+Use $blender-to-web to create [new concept] from this asset. Reuse the export, runtime and verification methods where they fit, while defining the geometry and motion contract for this project. First identify what applies and what needs a new implementation. Preserve a working baseline; verify the exported asset and interactive result. Do not imply Blender constraints or physics transfer unless demonstrated.

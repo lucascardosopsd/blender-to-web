@@ -1,32 +1,52 @@
 #!/bin/bash
-# box_run.sh N : on a rented box, render worker N's frames, zip them, upload them, leave a DONE file.
+# box_run.sh N : render worker N's frames, zip them, and leave a DONE file.
 #
-# Before this runs, the box has downloaded the package and unpacked it into $WORK (default /tmp/w/job):
-#   mkdir -p /tmp/w/job && cd /tmp/w/job && curl -s -o pkg.zip "<pkg_get link>" \
-#     && python3 -c "import zipfile;zipfile.ZipFile('pkg.zip').extractall('.')"
-# Start it so it survives the remote command returning, with a hard stop so a hung render cannot bill for ever:
-#   cd /tmp/w/job && nohup timeout 9000 bash box_run.sh 3 > box.log 2>&1 &
-# Then poll for the DONE file (never pgrep/pkill a pattern that appears in your own command line).
+# Unpack the package into /workspace/job, then start long work in the background:
+#   cd /workspace/job && nohup bash box_run.sh 1 > box.log 2>&1 < /dev/null &
 #
-# Uses only what a bare Blender box has: bash, python3 (zipfile), curl. No zip, no unzip, no ffmpeg needed.
-# Settings: WORK (folder), BLENDER (default "blender"), PY (default "python3").
-WORK="${WORK:-/tmp/w/job}"
-BLENDER="${BLENDER:-blender}"
+# Settings: WORK (folder), BLENDER (skip download when set), PY (default "python3").
+WORK="${WORK:-/workspace/job}"
 PY="${PY:-python3}"
 N="$1"
 cd "$WORK" || exit 2
+
+BLENDER_VERSION=$("$PY" -c "import json;print(json.load(open('farm_job.json')).get('blender_version','3.6.23'))")
+BLENDER="${BLENDER:-}"
+if [ -z "$BLENDER" ]; then
+  BLENDER_MAJOR_MINOR=$("$PY" -c "v='$BLENDER_VERSION'.split('.');print('.'.join(v[:2]))")
+  CACHE_BASE=/workspace
+  if [ ! -d "$CACHE_BASE" ] || [ ! -w "$CACHE_BASE" ]; then
+    CACHE_BASE=/tmp
+  fi
+  TARBALL="$CACHE_BASE/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+  BLENDER_DIR="$CACHE_BASE/blender-${BLENDER_VERSION}-linux-x64"
+  BLENDER="$BLENDER_DIR/blender"
+  if [ ! -x "$BLENDER" ]; then
+    if [ ! -f "$TARBALL" ]; then
+      URL="https://download.blender.org/release/Blender${BLENDER_MAJOR_MINOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+      echo "[farm] downloading $URL"
+      curl -fL --retry 3 -o "$TARBALL" "$URL" || exit 2
+    fi
+    tar -xJf "$TARBALL" -C "$CACHE_BASE" || exit 2
+  fi
+fi
+
 FRAMES=$("$PY" -c "import json;print(json.load(open('farm_job.json'))['frames']['$N'])")
-PUT=$("$PY" -c "import json;print(json.load(open('farm_job.json'))['put'].get('$N',''))")
 Q=$("$PY" -c "import json;print(json.load(open('farm_job.json'))['quality'])")
 ARGS=$("$PY" -c "import json;print(json.load(open('farm_job.json')).get('build_args','--mode shot'))")
-rm -f DONE
+rm -f DONE "frames_${N}.zip"
 date +%s > t0
 "$BLENDER" -b --factory-startup --python-exit-code 1 -P build.py -- $ARGS --frames "$FRAMES" --quality "$Q" --out "out_$N" --skip-done > "run_$N.log" 2>&1
-echo "blender exit $?" > "status_$N.txt"
-"$PY" -c "import zipfile,glob;z=zipfile.ZipFile('out_$N.zip','w',zipfile.ZIP_STORED);[z.write(f) for f in sorted(glob.glob('out_$N/*.png'))];z.close()"
-if [ -n "$PUT" ]; then
-  curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Content-Type: application/octet-stream" --data-binary "@out_$N.zip" "$PUT" > "put_$N.code"
-fi
+RENDER_STATUS=$?
+echo "blender exit $RENDER_STATUS" > "status_$N.txt"
+"$PY" -c "import glob,zipfile; files=sorted(glob.glob('out_$N/*.png')); z=zipfile.ZipFile('frames_$N.zip','w',zipfile.ZIP_DEFLATED); [z.write(f) for f in files]; z.close(); print(len(files))" > "count_$N.txt"
+ZIP_STATUS=$?
 date +%s > t1
-echo "worker $N: $(ls "out_$N" | wc -l) frames, $(cat "status_$N.txt"), upload $(cat "put_$N.code" 2>/dev/null || echo none), $(( $(cat t1) - $(cat t0) )) s" > DONE
+COUNT=$(cat "count_$N.txt" 2>/dev/null || echo 0)
+ELAPSED=$(( $(cat t1) - $(cat t0) ))
+echo "worker $N: $COUNT frames, blender exit $RENDER_STATUS, zip exit $ZIP_STATUS, $ELAPSED s" > DONE
 cat DONE
+if [ "$ZIP_STATUS" -ne 0 ]; then
+  exit "$ZIP_STATUS"
+fi
+exit "$RENDER_STATUS"

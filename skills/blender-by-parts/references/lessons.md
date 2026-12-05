@@ -35,12 +35,6 @@ From three runs in one day: an original jet engine (7 section builders, 252 part
 - **Ask before a spend the goal did not name**, even inside the cap. We re-rendered 333 frames after a pass to fix an edge in the glow. It was inside the limit and it was the right fix; the owner had not been asked.
 - **The reference stays local.** It was used only for side-by-side judging and for the level of finish. Nothing of it was copied, traced, uploaded or packed, and the design was checked as our own (an inspector listed the differences).
 
-## What it cost (one project, late 2026)
+## Time and spend
 
-| | Time | Credits |
-|---|---|---|
-| Engine and its 22 s film (8 concept images, 6 flat views, 8 sound clips, two full renders) | about 7 hours unattended | 1,836 |
-| Jet and its 22 s film | about 9 hours | 929 |
-| Web page (frames for a section that was later dropped) | about 3.5 hours | 124 |
-
-It is not an afternoon. It is a day of machine time that needs a person at about six checkpoints.
+Recorded runs took several hours of machine time and needed a person at about six checkpoints. Treat those timings as history, not a planning estimate. Image generation and rented rendering are optional; check current provider prices and get the owner's approval before using them.

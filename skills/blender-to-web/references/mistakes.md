@@ -20,7 +20,7 @@ Each of these happened on one project, in one evening. What it looked like, why,
 
 ## A scroll-scrubbed sequence that was dropped
 
-**What happened.** To make one section look exactly like Blender, we rendered 112 frames on rented GPUs (124 credits) and played them forward and back with the scroll, with labels tracked through the real camera. It worked, on phones too. The owner watched it and said it was not high fidelity enough, and the section was rebuilt as live 3D with view modes. The frames were removed.
+**What happened.** To make one section look exactly like Blender, we rendered a frame sequence on rented GPUs and played it forward and back with the scroll, with labels tracked through the real camera. It worked, on phones too. The owner watched it and said it was not high fidelity enough, and the section was rebuilt as live 3D with view modes. The frames were removed.
 
 **Why.** Scrubbed video frames are a picture of the thing. Next to a section where the thing itself can be dragged, they feel like less, however good the pixels are.
 

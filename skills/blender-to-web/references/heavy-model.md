@@ -41,7 +41,7 @@ In this order, and stop when under budget:
 4. **Things that must not ship**: placards, stencils, markings, helpers (`drop_objects`, `drop_materials`).
 5. **Decimate, last and lightly, and only sections still over budget.** Weighted: small dense hardware gives triangles up first, structure and hero surfaces keep them (`priority`).
 
-In our heavy file only three of six sections were decimated at all. The light file is what happens when decimation does most of the work: `example/compare_close.jpg` shows a deck's rim going wavy on a toy; on the engine it was bolts and brass fittings vanishing.
+Use the comparison images to catch over-decimation. A rim that turns wavy or small hardware that disappears means the cut went too far.
 
 **Shading after the clean-up.** Rebuilding a mesh drops any custom normals the source had (a bevel with hardened normals, a weighted-normal modifier), and without them every bevelled flat face shades like a pillow. `build_web_glb.py` re-applies face-weighted normals after the cut. If a part still shades wrongly in the comparison, that is where to look.
 
@@ -86,7 +86,7 @@ python scripts/finish.py web.json --source SOURCE.blend
 - **meshopt** (`EXT_meshopt_compression` with quantization), textures to WebP. In three: `loader.setMeshoptDecoder(MeshoptDecoder)`. No Draco, no KTX2 needed.
 - **`manifest.json`**: per file, bytes, triangles, draw calls, materials, textures, attributes; per section, triangles, bounding box and centre in the GLB's own space, order and part count. The page places labels and works out teardown offsets from it.
 - **Fresh-import proof.** Blender cannot import meshopt, so the compressed file is decoded and that is imported into an empty scene and counted. `finish.py` stops if a section is missing, a primitive lacks `_PARTCOLOR`, `COLOR_0` is missing, a section is over budget, or the fresh import's triangles and draw calls differ from the file's. It prints the build's warnings again. It processes every `*_raw.glb` in `web_work` unless `--tags` names them: delete stale ones.
-- **Side by side.** The original's section collections and each web file, rendered from the same three cameras under the same plain studio light, as `web_out/compare_<view>.jpg`. Plain light on purpose: it shows what the model and textures lost, separately from whatever the page's lighting does later. Glowing materials are rendered switched off, so cold surfaces are compared. When the page looks wrong and this image looks right, the page's lighting is the problem. The images are rendered with Blender's AgX view; use them for what reads and what is lost, not as a pixel target for the page's tone mapping.
+- **Side by side.** The original's section collections and each web file, rendered from the same three cameras under the same plain studio light, as `web_out/compare_<view>.jpg`. Plain light on purpose: it shows what the model and textures lost, separately from whatever the page's lighting does later. Glowing materials are rendered switched off, so cold surfaces are compared. When the page looks wrong and this image looks right, the page's lighting is the problem. The images use Blender's active view transform; use them for what reads and what is lost, not as a pixel target for the page's tone mapping.
 
 Copy to the site only after every check has passed, under temporary names, then swap them in together with the manifest last (`--copy-to`), so a page being reloaded never sees half an update.
 
@@ -112,6 +112,3 @@ Say it plainly, on the page's own terms and to the owner:
 - Baked colours drift a little: our brass came out pale, the heat tint blotchier, fine brushed streaks mostly gone.
 - Thin rods and anything that relied on a shader trick may bake plain.
 
-## The toy proof
-
-`example/` holds the result of running all of this on a 16,092-triangle test object (the toy beacon from the companion build skill, blender-by-parts): 11,881 triangles at `--scale 1` (hidden faces only, nothing decimated) and 5,415 at `--scale 0.3 --px 512`, 4 draw calls each, three named sections with 4, 8 and 17 part colours, and the comparison images. A second agent that had never seen the scripts ran them with its own config (whole-model cull, normal maps, an extra split group) and they ran first time; what it found wrong is fixed or written into this page. It proves the scripts run end to end on Blender 5.2.1. It does not prove timings or quality at engine scale; those numbers above are from the build these scripts were made from.

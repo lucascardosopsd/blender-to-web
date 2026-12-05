@@ -30,6 +30,105 @@ from mathutils import Matrix, Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def bl_version():
+    """Blender's real version tuple, for small API differences between LTS releases."""
+    return tuple(bpy.app.version)
+
+
+def bsdf_input(bsdf, *names):
+    """Return the first Principled input that exists (socket labels change between Blender releases)."""
+    if bsdf is None:
+        return None
+    for name in names:
+        if name in bsdf.inputs:
+            return bsdf.inputs[name]
+    return None
+
+
+def _enum_ids(owner, prop_name):
+    try:
+        prop = owner.bl_rna.properties[prop_name]
+        return {item.identifier for item in prop.enum_items}
+    except (AttributeError, KeyError, TypeError):
+        return set()
+
+
+def _enum_accepts(owner, prop_name, value):
+    """Probe a dynamic RNA enum when Blender only reports its current item."""
+    try:
+        old = getattr(owner, prop_name)
+        setattr(owner, prop_name, value)
+        accepted = getattr(owner, prop_name) == value
+    except (AttributeError, TypeError, ValueError):
+        accepted = False
+    else:
+        try:
+            setattr(owner, prop_name, old)
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return accepted
+
+
+def pick_view_transform(scene, preferred="auto"):
+    """Set a supported view transform. Auto prefers AgX and falls back to Filmic."""
+    settings = scene.view_settings
+    enum_ids = _enum_ids(settings, "view_transform")
+    preferred = str(preferred or "auto")
+    choices = [preferred] if preferred.lower() != "auto" else []
+    choices += [name for name in ("AgX", "Filmic", "Standard") if name not in choices]
+    for name in choices:
+        if name in enum_ids or _enum_accepts(settings, "view_transform", name):
+            settings.view_transform = name
+            return name
+    return settings.view_transform
+
+
+def pick_engine(scene, preferred="CYCLES", *fallbacks):
+    """Set a render engine supported by this Blender build and return its RNA identifier."""
+    prop_name = "engine"
+    enum_ids = _enum_ids(scene.render, prop_name)
+    if isinstance(preferred, (tuple, list)):
+        choices = list(preferred) + list(fallbacks)
+    elif str(preferred).lower() == "auto":
+        choices = list(enum_ids) + ["CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"] + list(fallbacks)
+    elif str(preferred).lower() == "eevee":
+        choices = [name for name in enum_ids if "EEVEE" in name]
+        choices += ["BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"] + list(fallbacks)
+    else:
+        choices = [preferred] + list(fallbacks)
+    seen = set()
+    for name in choices:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if name in enum_ids or _enum_accepts(scene.render, prop_name, name):
+            scene.render.engine = name
+            return name
+    return None
+
+
+def color_mix(nodes, blend_type="MIX"):
+    """Make a colour mix node and return it with its factor, A, B and result sockets."""
+    if bl_version() >= (4, 0, 0):
+        node = nodes.new("ShaderNodeMix")
+        node.data_type = "RGBA"
+        node.blend_type = blend_type
+        return node, node.inputs[0], node.inputs[6], node.inputs[7], node.outputs[2]
+    node = nodes.new("ShaderNodeMixRGB")
+    node.blend_type = blend_type
+    return node, node.inputs["Fac"], node.inputs["Color1"], node.inputs["Color2"], node.outputs["Color"]
+
+
+def sharp_from_angle(mesh, angle):
+    """Mark sharp edges with the API used by this Blender version."""
+    if hasattr(mesh, "set_sharp_from_angle"):
+        mesh.set_sharp_from_angle(angle=angle)
+    elif hasattr(mesh, "use_auto_smooth"):
+        mesh.use_auto_smooth = True
+        if hasattr(mesh, "auto_smooth_angle"):
+            mesh.auto_smooth_angle = angle
+
+
 def _load(name):
     path = os.path.join(HERE, name)
     return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
@@ -128,7 +227,7 @@ def _finish(name, bm, collection, material, smooth=True):
         for poly in mesh.polygons:
             poly.use_smooth = True
         try:
-            mesh.set_sharp_from_angle(angle=math.radians(35))
+            sharp_from_angle(mesh, math.radians(35))
         except Exception:
             pass
     ob = bpy.data.objects.new(name, mesh)
@@ -287,6 +386,11 @@ def bevel(ob, width=0.002, segments=2):
         m.harden_normals = True
     except Exception:
         pass
+    # Before 4.1, harden normals needs the mesh's Auto Smooth on, or Blender logs an error and skips it.
+    # An angle of 180 splits nothing more, so the shading stays as it was; an angle set earlier is kept.
+    if ob.type == "MESH" and hasattr(ob.data, "use_auto_smooth") and not ob.data.use_auto_smooth:
+        ob.data.use_auto_smooth = True
+        ob.data.auto_smooth_angle = math.radians(180)
     return ob
 
 
@@ -371,9 +475,8 @@ def worn_metal(name, base="#3a3d40", rough=0.45, metallic=1.0, wear="#9a9b98", w
     L.new(noise.outputs["Fac"], ramp.inputs["Fac"])
     colour = ramp.outputs["Color"]
     if tint and tint_amount > 0:
-        mix_t = N.new("ShaderNodeMixRGB")
-        mix_t.blend_type = "MIX"
-        mix_t.inputs["Color2"].default_value = srgb(tint)
+        mix_t, mix_t_factor, mix_t_a, mix_t_b, mix_t_out = color_mix(N, "MIX")
+        mix_t_b.default_value = srgb(tint)
         tr = N.new("ShaderNodeValToRGB")
         tr.color_ramp.elements[0].position, tr.color_ramp.elements[1].position = 0.42, 0.68
         L.new(big.outputs["Fac"], tr.inputs["Fac"])
@@ -381,19 +484,18 @@ def worn_metal(name, base="#3a3d40", rough=0.45, metallic=1.0, wear="#9a9b98", w
         mul.operation = "MULTIPLY"
         mul.inputs[1].default_value = tint_amount
         L.new(tr.outputs["Color"], mul.inputs[0])
-        L.new(mul.outputs[0], mix_t.inputs["Fac"])
-        L.new(colour, mix_t.inputs["Color1"])
-        colour = mix_t.outputs["Color"]
+        L.new(mul.outputs[0], mix_t_factor)
+        L.new(colour, mix_t_a)
+        colour = mix_t_out
     # grime in crevices
     ao = N.new("ShaderNodeAmbientOcclusion")
     ao.inputs["Distance"].default_value = crevice
     ao.samples = 4
-    g = N.new("ShaderNodeMixRGB")
-    g.blend_type = "MULTIPLY"
-    g.inputs["Fac"].default_value = grime
-    L.new(colour, g.inputs["Color1"])
-    L.new(ao.outputs["Color"], g.inputs["Color2"])
-    colour = g.outputs["Color"]
+    g, g_factor, g_a, g_b, g_out = color_mix(N, "MULTIPLY")
+    g_factor.default_value = grime
+    L.new(colour, g_a)
+    L.new(ao.outputs["Color"], g_b)
+    colour = g_out
     # worn edges: where a rounded normal differs from the real one there is an edge (works on coarse meshes too)
     geo = N.new("ShaderNodeNewGeometry")
     bev = N.new("ShaderNodeBevel")
@@ -416,11 +518,11 @@ def worn_metal(name, base="#3a3d40", rough=0.45, metallic=1.0, wear="#9a9b98", w
     ea.inputs[1].default_value = wear_amount * 2.0
     ea.use_clamp = True
     L.new(em.outputs[0], ea.inputs[0])
-    w = N.new("ShaderNodeMixRGB")
-    w.inputs["Color2"].default_value = srgb(wear)
-    L.new(ea.outputs[0], w.inputs["Fac"])
-    L.new(colour, w.inputs["Color1"])
-    L.new(w.outputs["Color"], bsdf.inputs["Base Color"])
+    w, w_factor, w_a, w_b, w_out = color_mix(N, "MIX")
+    w_b.default_value = srgb(wear)
+    L.new(ea.outputs[0], w_factor)
+    L.new(colour, w_a)
+    L.new(w_out, bsdf.inputs["Base Color"])
     # roughness variation
     rr = N.new("ShaderNodeMapRange")
     rr.inputs["To Min"].default_value, rr.inputs["To Max"].default_value = max(0.05, rough - 0.18), min(1.0, rough + 0.22)
@@ -434,8 +536,12 @@ def worn_metal(name, base="#3a3d40", rough=0.45, metallic=1.0, wear="#9a9b98", w
     L.new(noise.outputs["Fac"], bump.inputs["Height"])
     L.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     if emission:
-        bsdf.inputs["Emission Color"].default_value = srgb(emission)
-        bsdf.inputs["Emission Strength"].default_value = emission_strength
+        socket = bsdf_input(bsdf, "Emission Color", "Emission")
+        if socket is not None:
+            socket.default_value = srgb(emission)
+        strength = bsdf_input(bsdf, "Emission Strength")
+        if strength is not None:
+            strength.default_value = emission_strength
     return mat
 
 
@@ -575,12 +681,19 @@ def new_scene():
 def use_gpu(scene):
     """Cycles on the first GPU backend this machine has (NVIDIA OptiX or CUDA, AMD HIP, Intel oneAPI, Apple Metal),
     else the CPU. Returns the device names it will use."""
-    scene.render.engine = "CYCLES"
+    if pick_engine(scene, "CYCLES") != "CYCLES":
+        raise RuntimeError("Cycles is not available in this Blender installation")
     names = []
     try:
-        prefs = bpy.context.preferences.addons["cycles"].preferences
+        addon = bpy.context.preferences.addons.get("cycles")
+        if addon is None:
+            raise RuntimeError("Cycles preferences are not available")
+        prefs = addon.preferences
+        device_enums = _enum_ids(prefs, "compute_device_type")
         for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
             try:
+                if kind not in device_enums and not _enum_accepts(prefs, "compute_device_type", kind):
+                    continue
                 prefs.compute_device_type = kind
                 prefs.get_devices()
                 found = [d for d in prefs.devices if d.type == kind]
@@ -608,7 +721,7 @@ QUALITY = {
 QUALITY.update({k: tuple(v) for k, v in SHOT.get("quality", {}).items()})
 
 
-def setup_render(scene, quality="draft", view="AgX"):
+def setup_render(scene, quality="draft", view="auto"):
     pct, samples, threshold = QUALITY[quality]
     scene.render.resolution_percentage = pct
     c = scene.cycles
@@ -624,10 +737,7 @@ def setup_render(scene, quality="draft", view="AgX"):
     c.caustics_reflective = c.caustics_refractive = False
     c.use_animated_seed = True
     scene.render.use_persistent_data = True
-    try:
-        scene.view_settings.view_transform = view
-    except Exception:
-        pass
+    pick_view_transform(scene, view)
     try:
         scene.render.image_settings.media_type = "IMAGE"      # Blender 5.x
     except Exception:

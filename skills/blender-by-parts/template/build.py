@@ -78,6 +78,99 @@ def parse_frames(text):
     return frames
 
 
+def build_parts_into(scene, part_names, mode="preview") -> list[str]:
+    """Build the named parts into scene without resetting it or changing render settings."""
+    wanted = {str(name).strip() for name in part_names if str(name).strip()}
+    files = [
+        fn for fn in sorted(os.listdir(os.path.join(HERE, "parts")))
+        if fn[:2].isdigit() and fn.endswith(".py") and fn[:-3] in wanted
+    ]
+    original_helpers = {}
+
+    def in_scene(collection):
+        pending = [scene.collection]
+        seen = set()
+        while pending:
+            parent = pending.pop()
+            if parent == collection:
+                return True
+            if parent in seen:
+                continue
+            seen.add(parent)
+            pending.extend(parent.children)
+        return False
+
+    if bpy.context.scene != scene:
+        original_helpers = {name: getattr(kit, name) for name in ("col", "root", "_finish")}
+
+        def scene_col(name):
+            collection = bpy.data.collections.get(name)
+            if collection is None:
+                collection = bpy.data.collections.new(name)
+            if not any(child == collection for child in scene.collection.children):
+                scene.collection.children.link(collection)
+            return collection
+
+        def scene_root():
+            name = kit.P.get("root", "ROOT")
+            obj = bpy.data.objects.get(name)
+            if obj is None:
+                obj = bpy.data.objects.new(name, None)
+                obj.empty_display_size = 0.1
+                obj.location = (0.0, 0.0, float(kit.P.get("origin_height", 0.0)))
+            if not any(collection == scene.collection for collection in obj.users_collection):
+                scene.collection.objects.link(obj)
+            return obj
+
+        def scene_finish(name, bm, collection, material, smooth=True):
+            return original_helpers["_finish"](
+                name, bm, collection or scene.collection, material, smooth
+            )
+
+        kit.col = scene_col
+        kit.root = scene_root
+        kit._finish = scene_finish
+    else:
+        original_helpers = {name: getattr(kit, name) for name in ("col", "root")}
+
+        def scene_col(name):
+            collection = original_helpers["col"](name)
+            if not in_scene(collection):
+                scene.collection.children.link(collection)
+            return collection
+
+        def scene_root():
+            obj = original_helpers["root"]()
+            if not any(in_scene(collection) for collection in obj.users_collection):
+                scene.collection.objects.link(obj)
+            return obj
+
+        kit.col = scene_col
+        kit.root = scene_root
+
+    try:
+        ctx = Ctx(scene, mode)
+        kit.root()
+        built = []
+        for fn in files:
+            spec = importlib.util.spec_from_file_location(fn[:-3], os.path.join(HERE, "parts", fn))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            ctx.part = fn[:-3]
+            t1 = time.time()
+            if bpy.context.scene == scene:
+                mod.build(ctx)
+            else:
+                with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+                    mod.build(ctx)
+            print(f"[build] {fn}: {time.time() - t1:.1f}s")
+            built.append(ctx.part)
+        return built
+    finally:
+        for name, value in original_helpers.items():
+            setattr(kit, name, value)
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
@@ -90,7 +183,7 @@ def main():
     ap.add_argument("--quality", default="draft")
     ap.add_argument("--res", type=int, default=768)
     ap.add_argument("--samples", type=int, default=48)
-    ap.add_argument("--view-transform", default="AgX")
+    ap.add_argument("--view-transform", default="auto")
     ap.add_argument("--out", default="previews")
     ap.add_argument("--prefix", default="f")
     ap.add_argument("--clay", action="store_true")
@@ -106,9 +199,8 @@ def main():
     scene = kit.new_scene()
     devices = kit.use_gpu(scene)
     kit.setup_render(scene, a.quality, a.view_transform)
-    kit.root()
-    ctx = Ctx(scene, a.mode)
     wanted = [p.strip() for p in a.parts.split(",") if p.strip()]
+    part_names = []
     for fn in sorted(os.listdir(os.path.join(HERE, "parts"))):
         if not (fn[:2].isdigit() and fn.endswith(".py")):
             continue
@@ -118,13 +210,8 @@ def main():
                 continue
         elif num < 10 or (num >= 80 and a.mode != "shot"):
             continue              # 00-09 only when listed; 80-99 only in shot mode
-        spec = importlib.util.spec_from_file_location(fn[:-3], os.path.join(HERE, "parts", fn))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        ctx.part = fn[:-3]
-        t1 = time.time()
-        mod.build(ctx)
-        print(f"[build] {fn}: {time.time() - t1:.1f}s")
+        part_names.append(fn[:-3])
+    build_parts_into(scene, part_names, mode=a.mode)
     meshes = [ob for ob in bpy.data.objects if ob.type == "MESH"]
     print(f"[build] built in {time.time() - t0:.1f}s; device: {devices or 'CPU'}; objects: {len(bpy.data.objects)}; triangles: {kit.tris(meshes)}")
 
@@ -140,11 +227,11 @@ def main():
         wf = tree.nodes.new("ShaderNodeWireframe")
         wf.use_pixel_size = True
         wf.inputs["Size"].default_value = 0.7
-        mix = tree.nodes.new("ShaderNodeMixRGB")
-        mix.inputs["Color1"].default_value = (0.42, 0.44, 0.47, 1)
-        mix.inputs["Color2"].default_value = (0.01, 0.012, 0.015, 1)
-        tree.links.new(wf.outputs["Fac"], mix.inputs["Fac"])
-        tree.links.new(mix.outputs["Color"], bsdf.inputs["Base Color"])
+        mix, mix_factor, mix_a, mix_b, mix_out = kit.color_mix(tree.nodes, "MIX")
+        mix_a.default_value = (0.42, 0.44, 0.47, 1)
+        mix_b.default_value = (0.01, 0.012, 0.015, 1)
+        tree.links.new(wf.outputs["Fac"], mix_factor)
+        tree.links.new(mix_out, bsdf.inputs["Base Color"])
         bsdf.inputs["Roughness"].default_value = 0.7
         for ob in meshes:
             ob.data.materials.clear()
@@ -212,4 +299,5 @@ def main():
             print(f"[render] frame {f}: {secs}s -> {os.path.relpath(path, HERE)}")
 
 
-main()
+if __name__ == "__main__":
+    main()

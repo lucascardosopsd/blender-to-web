@@ -60,6 +60,80 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+
+# Blender API compatibility. This script runs on its own, outside the by-parts kit.
+def bl_version():
+    return tuple(bpy.app.version)
+
+
+def bsdf_input(bsdf, *names):
+    if bsdf is None:
+        return None
+    for name in names:
+        if name in bsdf.inputs:
+            return bsdf.inputs[name]
+    return None
+
+
+def _enum_ids(owner, prop_name):
+    try:
+        return {item.identifier for item in owner.bl_rna.properties[prop_name].enum_items}
+    except (AttributeError, KeyError, TypeError):
+        return set()
+
+
+def _enum_accepts(owner, prop_name, value):
+    try:
+        old = getattr(owner, prop_name)
+        setattr(owner, prop_name, value)
+        accepted = getattr(owner, prop_name) == value
+    except (AttributeError, TypeError, ValueError):
+        accepted = False
+    else:
+        try:
+            setattr(owner, prop_name, old)
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return accepted
+
+
+def pick_engine(scene, preferred="CYCLES"):
+    """Choose a render engine by its runtime RNA enum, including dynamic enums."""
+    enum_ids = _enum_ids(scene.render, "engine")
+    candidates = [preferred] if preferred != "auto" else list(enum_ids) + ["CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"]
+    for name in candidates:
+        if name in enum_ids or _enum_accepts(scene.render, "engine", name):
+            scene.render.engine = name
+            return name
+    return None
+
+
+def sharp_from_angle(mesh, angle):
+    if hasattr(mesh, "set_sharp_from_angle"):
+        mesh.set_sharp_from_angle(angle=angle)
+    elif hasattr(mesh, "use_auto_smooth"):
+        mesh.use_auto_smooth = True
+        if hasattr(mesh, "auto_smooth_angle"):
+            mesh.auto_smooth_angle = angle
+
+
+def color_mix(nodes, blend_type="MIX"):
+    if bl_version() >= (4, 0, 0):
+        node = nodes.new("ShaderNodeMix")
+        node.data_type = "RGBA"
+        node.blend_type = blend_type
+        return node, node.inputs[0], node.inputs[6], node.inputs[7], node.outputs[2]
+    node = nodes.new("ShaderNodeMixRGB")
+    node.blend_type = blend_type
+    return node, node.inputs["Fac"], node.inputs["Color1"], node.inputs["Color2"], node.outputs["Color"]
+
+
+def operator_kwargs(operator, values):
+    """Keep only keyword arguments that the running Blender operator supports."""
+    props = set(operator.get_rna_type().properties.keys())
+    return {key: value for key, value in values.items() if key in props}
+
+
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 if not argv:
     sys.exit(__doc__)
@@ -123,12 +197,19 @@ def prio(name):
 
 
 # ----------------------------------------------------------------------------- cycles (baking needs it)
-scene.render.engine = "CYCLES"
+if pick_engine(scene, "CYCLES") != "CYCLES":
+    sys.exit("[web] Cycles is not available in this Blender installation; baking needs Cycles")
 scene.cycles.device = "CPU"
 try:
-    cp = bpy.context.preferences.addons["cycles"].preferences
+    addon = bpy.context.preferences.addons.get("cycles")
+    if addon is None:
+        raise RuntimeError("Cycles preferences are not available")
+    cp = addon.preferences
+    device_enums = _enum_ids(cp, "compute_device_type")
     for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
         try:
+            if kind not in device_enums and not _enum_accepts(cp, "compute_device_type", kind):
+                continue
             cp.compute_device_type = kind
             cp.get_devices()
             if any(d.type == kind for d in cp.devices):
@@ -329,7 +410,7 @@ for sec, objs in copies.items():
         # the clean-up above rebuilds each mesh, which drops any custom normals the source had (a bevel with hardened
         # normals, a weighted-normal modifier). Without them a bevelled flat face shades as a pillow. Face-weighted
         # normals put the flat faces back flat; they are baked into the mesh here so the bake and the export agree.
-        o.data.set_sharp_from_angle(angle=math.radians(38))
+        sharp_from_angle(o.data, math.radians(38))
         for p in o.data.polygons:
             p.use_smooth = True
         m = o.modifiers.new("wn", "WEIGHTED_NORMAL"); m.keep_sharp = True; m.weight = 50
@@ -393,7 +474,26 @@ def feed(nt, socket_name, to_socket):
                 return
             v = em.inputs["Color"].default_value
     else:
-        sock = b.inputs[socket_name]
+        aliases = {"Emission Color": ("Emission Color", "Emission"),
+                   "Emission": ("Emission", "Emission Color"),
+                   "Transmission Weight": ("Transmission Weight", "Transmission"),
+                   "Transmission": ("Transmission", "Transmission Weight"),
+                   "Specular IOR Level": ("Specular IOR Level", "Specular"),
+                   "Specular": ("Specular", "Specular IOR Level"),
+                   "Subsurface Weight": ("Subsurface Weight", "Subsurface"),
+                   "Subsurface": ("Subsurface", "Subsurface Weight"),
+                   "Coat Weight": ("Coat Weight", "Clearcoat"),
+                   "Clearcoat": ("Clearcoat", "Coat Weight"),
+                   "Sheen Weight": ("Sheen Weight", "Sheen"),
+                   "Sheen": ("Sheen", "Sheen Weight")}
+        sock = bsdf_input(b, *aliases.get(socket_name, (socket_name,)))
+        if sock is None:
+            v = FALLBACK[socket_name]
+            if to_socket.type == "RGBA":
+                to_socket.default_value = v
+            else:
+                to_socket.default_value = v[0] if hasattr(v, "__len__") else v
+            return
         if sock.is_linked:
             nt.links.new(sock.links[0].from_socket, to_socket)
             return
@@ -532,9 +632,11 @@ for g in list(groups):
             warn(f"material '{m.name}' mixes shaders: only the first Principled BSDF's colour, roughness and metallic are baked")
         b_ = bsdf_of(m.node_tree)
         if b_ is not None and m.name not in HOT_OF:
-            for sock in ("Emission Strength", "Transmission Weight"):
-                if sock in b_.inputs and (b_.inputs[sock].is_linked or b_.inputs[sock].default_value > 0.01):
-                    warn(f"material '{m.name}' uses {sock.split()[0].lower()}: not carried over (list it under 'emissive' if the page should light it)")
+            for label, names in (("emission", ("Emission Strength",)),
+                                 ("transmission", ("Transmission Weight", "Transmission"))):
+                sock = bsdf_input(b_, *names)
+                if sock is not None and (sock.is_linked or sock.default_value > 0.01):
+                    warn(f"material '{m.name}' uses {label}: not carried over (list it under 'emissive' if the page should light it)")
     margin = max(6, px // 256)
     images = {}
     for kind, space in (("basecolor", "sRGB"), ("orm", "Non-Color")):
@@ -542,7 +644,8 @@ for g in list(groups):
         for m in mats:
             rewire(m, im, kind)
         select_only(objs); t = time.time()
-        bpy.ops.object.bake(type="EMIT", margin=margin, use_clear=True, target="IMAGE_TEXTURES")
+        bake = bpy.ops.object.bake
+        bake(**operator_kwargs(bake, dict(type="EMIT", margin=margin, use_clear=True, target="IMAGE_TEXTURES")))
         log("baked", g, kind, px, "%.1fs" % (time.time() - t))
         images[kind] = im
     if NORMALS:   # the source's bump and bevel-node normals, tangent space
@@ -551,7 +654,8 @@ for g in list(groups):
         for m in mats:
             m.node_tree.nodes["__bake_tex"].image = ni; surface_restore(m)
         select_only(objs); t = time.time()
-        bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", margin=margin, use_clear=False, target="IMAGE_TEXTURES")
+        bake = bpy.ops.object.bake
+        bake(**operator_kwargs(bake, dict(type="NORMAL", normal_space="TANGENT", margin=margin, use_clear=False, target="IMAGE_TEXTURES")))
         log("baked", g, "normal", px, "%.1fs" % (time.time() - t))
         images["normal"] = ni
     ext = "png" if NORMALS else "jpg"
@@ -569,7 +673,10 @@ for objs_ in copies.values():
 
 # ----------------------------------------------------------------------------- ambient occlusion into vertex colours (COLOR_0), whole model present
 world = scene.world or bpy.data.worlds.new("w"); scene.world = world
-world.light_settings.distance = float(CFG.get("ao_distance", SIZE * 0.05))
+try:
+    world.light_settings.distance = float(CFG.get("ao_distance", SIZE * 0.05))
+except AttributeError:
+    pass
 allobjs = [o for objs in copies.values() for o in objs]
 for o in allobjs:
     for a in list(o.data.color_attributes):
@@ -581,7 +688,8 @@ for o in allobjs:
 scene.cycles.samples = 64
 select_only(allobjs)
 t = time.time()
-bpy.ops.object.bake(type="AO", target="VERTEX_COLORS", use_clear=True)
+bake = bpy.ops.object.bake
+bake(**operator_kwargs(bake, dict(type="AO", target="VERTEX_COLORS", use_clear=True)))
 log("ambient occlusion baked into vertex colours %.1fs" % (time.time() - t))
 for o in allobjs:   # lift it: shadows stay, nothing goes black
     a = o.data.color_attributes["AO"]
@@ -601,9 +709,9 @@ def make_mat(name, images, glow=None):
     to = nt.nodes.new("ShaderNodeTexImage"); to.image = images["orm"]
     sp = nt.nodes.new("ShaderNodeSeparateColor")
     va = nt.nodes.new("ShaderNodeVertexColor"); va.layer_name = "AO"
-    mx = nt.nodes.new("ShaderNodeMix"); mx.data_type = "RGBA"; mx.blend_type = "MULTIPLY"; mx.inputs["Factor"].default_value = 1.0
-    nt.links.new(tc.outputs["Color"], mx.inputs[6]); nt.links.new(va.outputs["Color"], mx.inputs[7])
-    nt.links.new(mx.outputs[2], b.inputs["Base Color"])
+    mx, mx_factor, mx_a, mx_b, mx_out = color_mix(nt.nodes, "MULTIPLY"); mx_factor.default_value = 1.0
+    nt.links.new(tc.outputs["Color"], mx_a); nt.links.new(va.outputs["Color"], mx_b)
+    nt.links.new(mx_out, b.inputs["Base Color"])
     nt.links.new(to.outputs["Color"], sp.inputs["Color"])
     nt.links.new(sp.outputs["Green"], b.inputs["Roughness"]); nt.links.new(sp.outputs["Blue"], b.inputs["Metallic"])
     if images.get("normal") is not None:
@@ -611,8 +719,12 @@ def make_mat(name, images, glow=None):
         nm_ = nt.nodes.new("ShaderNodeNormalMap"); nm_.space = "TANGENT"
         nt.links.new(tn.outputs["Color"], nm_.inputs["Color"]); nt.links.new(nm_.outputs["Normal"], b.inputs["Normal"])
     if glow:
-        b.inputs["Emission Color"].default_value = (glow[0], glow[1], glow[2], 1.0)
-        b.inputs["Emission Strength"].default_value = 1.0
+        emission = bsdf_input(b, "Emission Color", "Emission")
+        if emission is not None:
+            emission.default_value = (glow[0], glow[1], glow[2], 1.0)
+        strength = bsdf_input(b, "Emission Strength")
+        if strength is not None:
+            strength.default_value = 1.0
     nt.links.new(b.outputs["BSDF"], o.inputs["Surface"])
     m.use_backface_culling = False
     return m
@@ -692,13 +804,12 @@ sel_tree(root)
 for o in bpy.data.objects:
     if o.type == "MESH":
         o.data.validate(clean_customdata=False)
-props = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
+gltf = bpy.ops.export_scene.gltf
 kw = dict(filepath=outp, export_format="GLB", use_selection=True, export_extras=True, export_yup=True, export_apply=False,
           export_image_format=("AUTO" if NORMALS else "JPEG"), export_jpeg_quality=88, export_vertex_color="ACTIVE", export_all_vertex_colors=False,
-          export_normals=True, export_tangents=NORMALS, export_texcoords=True, export_materials="EXPORT", export_animations=False,
+          export_colors=True, export_normals=True, export_tangents=NORMALS, export_texcoords=True, export_materials="EXPORT", export_animations=False,
           export_morph=False, export_lights=False, export_cameras=False, export_attributes=True)      # export_attributes: carries _PARTCOLOR
-kw = {k: v for k, v in kw.items() if k in props or k == "filepath"}
-bpy.ops.export_scene.gltf(**kw)
+gltf(**operator_kwargs(gltf, kw))
 stats["raw_glb"] = os.path.relpath(outp, BASE); stats["raw_bytes"] = os.path.getsize(outp)
 stats["total_tris"] = sum(s["final_tris"] for s in stats["sections"].values())
 stats["source_tris"] = sum(s["source_tris"] for s in stats["sections"].values())

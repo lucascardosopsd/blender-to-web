@@ -2,7 +2,7 @@
 
 `parts.json` is the one file every agent agrees on. The lead writes it from the flat views before anyone models. Builders take every number from it, the kit measures against it, the assembly check reads it, and the web model is cut by its sections later. Where a picture disagrees with it, the file wins: generated flat views never agree with each other exactly, and "the picture" is not something two builders can both be right about.
 
-A working example is `example/parts.json` (a small beacon, three sections). The engine this method was built on had 7 sections, about 60 items and an 11-entry interfaces block, in about 20 KB.
+A short format sample follows. A full project may have seven sections, about 60 items and an interfaces block that records every shared boundary.
 
 ## The top of the file
 
@@ -12,7 +12,7 @@ A working example is `example/parts.json` (a small beacon, three sections). The 
  "version": "v2, after the parts inspector: what changed (leave this out until the first fix)",
  "source": "which concept and flat views it was written from, and: where they disagree, THIS FILE wins",
  "units": "metres",
- "root": "BEACON",
+ "root": "ROOT",
  "axis": "Z",
  "origin_height": 0.0,
  "tolerance": 0.002,
