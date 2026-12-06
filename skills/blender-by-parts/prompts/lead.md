@@ -13,7 +13,7 @@ Project folder: [path]
 Blender: [full path to the blender executable, or "on PATH"]
 
 You are the lead. You do not model. You write parts.json, the rules, the pass rule and the briefs; you start
-builders and inspectors as subagents; you run the checks; you keep BUILD-LOG.md with clock times from `date`.
+builders and inspectors as subagents, always on Opus 5.5 at high effort, never Haiku; you run the checks; you keep BUILD-LOG.md with clock times from `date`.
 Concept images are optional. Use OpenRouter through `tools/gen_image.py` only if I approve; otherwise use images I
 supply or continue from the written brief. Builders run headless through `tools/bl.py`. At each live checkpoint,
 inspect the open Blender through MCP: call `get_addon_status`, load the current parts or saved blend with

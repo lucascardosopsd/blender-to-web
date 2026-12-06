@@ -20,7 +20,7 @@ You are the lead when you run this skill.
 - Blender 3.6 LTS or 5.x, run headless for builds. Blender 3.6 is tested. Python 3.10 or newer; Pillow is optional for image sheets. ffmpeg if the reference is a video.
 - MCP for Blender addon, connected to the owner's open Blender on `localhost:9876`. The lead uses MCP for live inspection; builders stay headless through `tools/bl.py`.
 - Optional image generation through OpenRouter with `OPENROUTER_API_KEY` and `tools/gen_image.py`. The owner can provide images instead or continue from a written brief.
-- Subagents: one per section builder, and fresh ones for every inspection. Put the lead on the strongest model you have; builders and judges can run a tier below at high effort (ours: the lead on the top model, builders and judges one tier down).
+- Subagents: one per section builder, and fresh ones for every inspection. Run the lead and every subagent (builders, inspectors, judges) on Opus 5.5 at high effort (`model: "opus"`, `effort: "high"`). Do not use Haiku or other small models: they follow the numbers but miss the look.
 - Blender know-how for the installed version, if you have a skill pack for it: point builders at it. This skill is the method, not a Blender manual.
 - Final renders are optional. Render locally or use RunPod after reviewing `references/farm.md` and getting the owner's approval.
 
